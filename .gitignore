@@ -1,0 +1,31 @@
+# Downloaded data and generated experiment files
+/data/raw/
+/data/processed/
+/outputs/
+/results/
+/reproducibility/*
+!/reproducibility/split_ids.json
+
+# Keep the Markdown template required by the report command
+/report/*
+!/report/report_template.md
+/COMP4901B_RAG_Proposal.md
+/COMP4901B_RAG_Proposal.pdf
+
+# Local Python environments and caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Secrets / local overrides
+.env
+.env.*
+!.env.example
+.settings.local.json
+.vscode/
+.idea/
+*.pem
+*.key

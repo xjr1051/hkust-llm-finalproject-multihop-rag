@@ -1,0 +1,15 @@
+# COMP4901B Group Project — Evidence Selection under Distractors in Multi-hop RAG
+# Runtime dependencies (all available on a laptop, no GPU required).
+
+datasets>=2.19          # HotpotQA load from HuggingFace hub
+httpx>=0.27             # LLM API client (Anthropic-compatible / OpenAI-compatible)
+requests>=2.32          # network utilities
+numpy>=1.26
+pandas>=2.2
+scipy>=1.13             # bootstrap / statistical tests
+scikit-learn>=1.5       # stratified sampling utilities
+matplotlib>=3.9         # plots
+seaborn>=0.13
+tqdm>=4.66
+
+# Optional: `hf_xet` speeds up HuggingFace downloads but is not required.

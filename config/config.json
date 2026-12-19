@@ -1,0 +1,58 @@
+{
+  "_comment": "Evidence Selection under Distractors in Multi-hop RAG. The api key is never stored here; only the name of the environment variable holding it. Override any value with the matching environment variable (prefixed with RAG_).",
+
+  "model": {
+    "provider": "anthropic-compatible",
+    "base_url": "https://api.deepseek.com/anthropic",
+    "model_name": "deepseek-v4-pro",
+    "api_key_env": "ANTHROPIC_AUTH_TOKEN",
+    "max_tokens": 1024,
+    "temperature": 0.0,
+    "timeout_seconds": 120,
+    "max_retries": 5,
+    "retry_backoff_seconds": 2.0
+  },
+
+  "data": {
+    "hotpot_hf_repo": "hotpotqa/hotpot_qa",
+    "hotpot_config": "distractor",
+    "hotpot_split": "validation",
+    "raw_json": "data/raw/hotpot_dev_distractor.json",
+    "n_dev": 50,
+    "n_test": 200,
+    "seed": 20261219,
+    "n_gold": 2,
+    "n_distractor": 8,
+    "similar_pool_exclude_sample": true
+  },
+
+  "experiment": {
+    "densities": [0, 2, 4, 8],
+    "methods": ["direct", "verify", "independent", "joint", "oracle"],
+    "selection_cap": 2,
+    "selection_caps_ablation": [2, 4],
+    "oracle_once_per_question": true,
+    "max_workers": 6
+  },
+
+  "outputs": {
+    "dir": "outputs",
+    "pilot_n": 20,
+    "dev_dir": "outputs/dev",
+    "test_dir": "outputs/test",
+    "results_dir": "results",
+    "repro_dir": "reproducibility"
+  },
+
+  "pricing": {
+    "usd_per_mtok_in": 0.27,
+    "usd_per_mtok_out": 1.10,
+    "_comment": "Default DeepSeek-chat-style rates; update from the provider's current rate card before the final cost report."
+  },
+
+  "evaluation": {
+    "bootstrap_n": 10000,
+    "bootstrap_seed": 42,
+    "human_review_n": 60
+  }
+}
