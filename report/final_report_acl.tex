@@ -1,0 +1,471 @@
+% Evidence Selection under Distractors in Multi-hop RAG
+% COMP 4901B Course Project — Fall 2026
+% ACL format, 6 pages. Compile with: pdflatex final_report_acl.tex
+\documentclass[11pt]{article}
+
+\usepackage[final]{acl}
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{inconsolata}
+\usepackage{graphicx}
+\usepackage{booktabs}
+
+% Placeholders: fill in your GitHub repository and video link before submission.
+\newcommand{\CODEURL}{https://github.com/xjr1051/hkust-llm-finalproject-multihop-rag}
+\newcommand{\VIDEOURL}{https://drive.google.com/file/d/1w8DeP_L8LtadxMD85P3Zf21h7xZw3p3R/view?usp=share_link}
+
+\title{Evidence Selection under Distractors in Multi-hop RAG\thanks{Code: \url{\CODEURL}. \ Video: \url{\VIDEOURL}.}}
+
+\author{ZHENG Yijie\textsuperscript{1} \and WU Huahui\textsuperscript{2} \\
+  \textsuperscript{1,2}HKUST, Hong Kong \\
+  \texttt{21436109}, \texttt{21436238}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Retrieval-augmented generation (RAG) can fail even when the context contains the
+evidence needed to answer a question: semantically similar but non-supporting
+passages distract the model, while aggressive evidence filtering may discard the
+bridge passage that connects a multi-hop reasoning chain. We run a controlled,
+training-free comparison of four post-retrieval strategies---direct answering,
+answer verification, independent passage filtering, and joint evidence
+selection---on 200 HotpotQA questions whose two gold paragraphs are held fixed
+while 0, 2, 4, or 8 of eight unrelated distractors are replaced with
+BM25-selected similar distractors. At the highest density, joint selection
+scores answer-F1 $0.765$ versus $0.777$ for verification (paired $\Delta$F1
+$-0.012$, 95\% bootstrap CI $[-0.032,0.008]$), so joint selection offers no
+reliable advantage. Independent filtering significantly underperforms
+($\Delta$F1 $-0.148$), and a failure analysis shows that 71\% of errors are
+reasoning errors despite complete evidence---the bottleneck is the model's
+reasoning, not evidence selection.
+\end{abstract}
+
+\section{Introduction}
+
+Retrieval-augmented generation improves factuality by conditioning a language
+model on retrieved passages, but retrieval quality is not the only bottleneck:
+even a context that contains all necessary evidence can be answered incorrectly
+when distracting passages compete for the model's attention \cite{amiraz2025}.
+In multi-hop questions the tension is sharper, because the evidence is split
+across two passages and removing either one breaks the reasoning chain.
+Consider the question \emph{``What third film in a franchise did Camille
+Delamarre edit?''} Answering it requires first linking Camille Delamarre to the
+\emph{Transporter} franchise and then identifying its third entry---a two-hop
+chain that spans two paragraphs. If a filter keeps only one of these paragraphs,
+the answer becomes unreachable even though the full context contained it.
+
+This project isolates the \emph{post-retrieval} stage. For every question we
+guarantee that the complete supporting evidence remains in the context, then
+vary only the density of \emph{semantically similar} distractors among the
+non-supporting passages. We compare four strategies a practitioner might apply
+after retrieval: answering directly, verifying and revising an initial answer,
+filtering passages independently, and selecting passages \emph{jointly} to cover
+the complete evidence chain. A gold-evidence oracle bounds the answer quality
+achievable with perfect selection.
+
+Our hypotheses are (i) that similar distractors degrade accuracy more than
+unrelated passages, and (ii) that joint selection preserves the complete
+evidence chain better than independent filtering. Both are falsifiable:
+selection may add nothing over verification, or may drop the bridge passage. Our contributions are: (i) a controlled context generator that isolates
+distractor density while holding evidence coverage fixed; (ii) a head-to-head
+comparison of four post-retrieval strategies plus an oracle under this control;
+and (iii) a failure analysis showing that reasoning, rather than selection,
+dominates the model's errors. We do not claim that evidence selection is itself
+a new algorithm.
+
+\section{Related Work}
+
+\citet{amiraz2025} quantify the distracting effect of irrelevant passages and
+show that ``hard'' distractors---semantically close to the question---are more
+damaging than random ones. \citet{joren2025} separate \emph{insufficient
+context} from a failure to \emph{use} sufficient evidence, a distinction our
+oracle condition makes directly. \citet{cuconasu2025} show that relevant and
+distracting passages jointly determine positional effects in realistic RAG
+settings. Recent distraction-aware retrieval \citep{shim2026} frames retrieval
+as a trade-off among information coverage, interference, and token consumption.
+We build on these findings with a training-free comparison that fixes coverage
+(gold evidence is always present), varies only distractor density, and measures
+evidence loss \emph{during} selection. Unlike prior work that studies retrieval
+or a full pipeline end to end, we hold coverage fixed and isolate the selection
+decision, enabling a clean attribution of errors to selection versus reasoning.
+Our setup is closest in spirit to \citet{joren2025}, who also hold evidence
+constant and ask whether the model \emph{uses} it; we extend this to a controlled
+manipulation of distractor similarity and to explicit selection methods.
+
+\section{Method}
+
+\subsection{Systems}
+
+All systems share one frozen model configuration and return a short answer with
+paragraph citations; the selector never receives the gold answer or gold labels
+(Table~\ref{tab:systems}). Independent and joint selection share the same
+paragraph cap of two, chosen on the development set.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{p{1.4cm}p{5.3cm}}
+\hline
+\textbf{System} & \textbf{Procedure} \\
+\hline
+Direct & Answer from all 10 paragraphs in one call. \\
+Verify & Answer, then revise against the full context. \\
+Independent & Score each paragraph independently; answer from the selection. \\
+Joint & Select $\le$2 paragraphs covering the chain; answer. \\
+Oracle & Answer from the gold paragraphs (diagnostic). \\
+\hline
+\end{tabular}
+\caption{The five post-retrieval systems.}
+\label{tab:systems}
+\end{table}
+
+\subsection{Distractor construction}
+
+Each question contributes its two annotated supporting paragraphs and eight
+non-supporting paragraphs, so the paragraph count is fixed at ten. We replace
+0, 2, 4, or 8 unrelated paragraphs with \emph{semantically similar}
+distractors: similar distractors are the top-8 BM25 (Okapi, $k_1{=}1.5$,
+$b{=}0.75$) matches to the question text drawn from the non-supporting
+paragraphs of out-of-sample questions, while unrelated distractors are eight
+paragraphs sampled uniformly from the same pool. Both exclude paragraphs whose
+title collides with a gold title. Ordering is fixed per (question, density), so
+every method sees an identical context in an identical order.
+
+\subsection{Data and metrics}
+
+We sample from the HotpotQA distractor development set \citep{yang2018}, keeping
+the 7{,}345 items with the standard two-gold / eight-distractor layout, and draw
+50 development and 200 disjoint test questions stratified by question type
+(bridge vs.\ comparison). The primary endpoint is the paired answer-F1
+difference between joint selection and verification at the highest density, with
+a 95\% question-level bootstrap confidence interval (10{,}000 resamples). We
+also report answer EM/F1, selected-paragraph precision/recall, complete
+annotated-evidence retention, and correct-to-incorrect flips. Evidence-label
+overlap is a coverage proxy; two reviewers jointly inspected 60 stratified cases
+to judge whether cited text actually supports the answer. Prompts are frozen and
+require JSON output, and selections are truncated to the shared cap. The split
+IDs, prompts, seeds, and software versions are released for reproducibility.
+
+\subsection{Prompting and decoding}
+
+All prompts are frozen and ask the model to return a JSON object with a short
+answer and paragraph citations; the selector is prompted to output paragraph
+indices, and any selection is truncated to the shared cap of two. For example,
+the joint selector is asked to ``select at most two paragraphs that together
+provide the complete chain of evidence needed to answer the question,'' and the
+independent filter is asked to score each of the ten paragraphs as needed or
+not. We decode at temperature 0 with 1024 max output tokens and record the exact
+model identifier, prompts, and decoding parameters for reproducibility.
+
+\section{Experiments and Results}
+
+\subsection{Setup}
+
+We use a single instruction-following model (deepseek-v4-pro) at temperature 0
+with 1024 max output tokens, for 5{,}800 calls ($\approx$\$3.37) over the test
+matrix.
+
+\subsection{Answer quality}
+
+Figure~\ref{fig:f1} and Table~\ref{tab:f1} report answer F1 by method and
+density. At density 8, joint selection scores $0.765$ against $0.777$ for
+verification (paired $\Delta$F1 $-0.012$, CI $[-0.032,0.008]$), so joint
+selection offers no reliable advantage. Independent filtering is markedly worse
+($0.629$; $\Delta$F1 $-0.148$, CI $[-0.199,-0.100]$), while direct answering
+and verification are statistically indistinguishable. The oracle upper bound
+($0.809$) is only about three points above verification, indicating that the
+model is already near its ceiling when the full context is available.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lcccc}
+\hline
+ & \multicolumn{4}{c}{Distractor density} \\
+Method & 0 & 2 & 4 & 8 \\
+\hline
+Direct & 0.784 & 0.772 & 0.778 & 0.778 \\
+Verify & 0.796 & 0.769 & 0.788 & 0.777 \\
+Independent & 0.630 & 0.632 & 0.626 & 0.629 \\
+Joint & 0.773 & 0.788 & 0.775 & 0.765 \\
+Oracle & 0.809 & 0.809 & 0.809 & 0.809 \\
+\hline
+\end{tabular}
+\caption{Answer F1 by method and distractor density (200 test questions).}
+\label{tab:f1}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{../results/test_accuracy_vs_density.png}
+\caption{Answer F1 across distractor density.}
+\label{fig:f1}
+\end{figure}
+
+Exact-match accuracy mirrors the F1 trend (Table~\ref{tab:em}): independent
+filtering scores $0.505$--$0.525$, well below direct, verify, and joint, all of
+which score $0.62$--$0.67$. Table~\ref{tab:flips} reports correct-to-incorrect
+flips from density 0 to 8: independent filtering flips 23 questions from correct
+to incorrect---far more than direct (8), joint (8), or verify (5)---confirming
+that its evidence loss is the main driver of its degradation.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lcccc}
+\hline
+ & \multicolumn{4}{c}{Distractor density} \\
+Method & 0 & 2 & 4 & 8 \\
+\hline
+Direct & 0.650 & 0.630 & 0.630 & 0.635 \\
+Verify & 0.640 & 0.625 & 0.650 & 0.650 \\
+Independent & 0.515 & 0.525 & 0.525 & 0.505 \\
+Joint & 0.630 & 0.665 & 0.620 & 0.625 \\
+Oracle & 0.665 & 0.665 & 0.665 & 0.665 \\
+\hline
+\end{tabular}
+\caption{Answer EM by method and distractor density.}
+\label{tab:em}
+\end{table}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lcccc}
+\hline
+Method & c$\rightarrow$i & i$\rightarrow$c & both c & both i \\
+\hline
+Direct & 8 & 5 & 122 & 65 \\
+Verify & 5 & 7 & 123 & 65 \\
+Independent & 23 & 21 & 80 & 76 \\
+Joint & 8 & 7 & 118 & 67 \\
+\hline
+\end{tabular}
+\caption{Correct-to-incorrect (c$\rightarrow$i) and reverse (i$\rightarrow$c) flips from density 0 to 8.}
+\label{tab:flips}
+\end{table}
+
+\subsection{Per-type analysis}
+
+Table~\ref{tab:types} stratifies answer F1 at the highest density by question
+type. Comparison questions are consistently harder than bridge questions across
+all methods (oracle $0.722$ vs.\ $0.830$). Verification is notably weaker on
+comparison questions ($0.645$) than on bridge questions ($0.809$), whereas direct
+answering degrades less ($0.704$ vs.\ $0.796$), suggesting that the revision step
+helps more when a single bridge chain must be recovered than when two entities
+must be compared.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lcc}
+\hline
+Method & Bridge ($n{=}161$) & Comparison ($n{=}39$) \\
+\hline
+Direct & 0.796 & 0.704 \\
+Verify & 0.809 & 0.645 \\
+Independent & 0.639 & 0.586 \\
+Joint & 0.790 & 0.662 \\
+Oracle & 0.830 & 0.722 \\
+\hline
+\end{tabular}
+\caption{Answer F1 at density 8, stratified by question type.}
+\label{tab:types}
+\end{table}
+
+\subsection{Evidence selection}
+
+Figure~\ref{fig:retention} reports complete annotated-evidence retention. Joint
+selection retains the full chain on $0.86$ of questions at density 8, versus
+$0.60$ for independent filtering---supporting the hypothesis that joint
+selection preserves multi-hop evidence better than independent filtering.
+Direct answering and verification retain roughly $0.86$--$0.90$, since their
+uncapped citations keep both gold paragraphs.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{../results/test_evidence_retention.png}
+\caption{Complete evidence retention across distractor density.}
+\label{fig:retention}
+\end{figure}
+
+Figures~\ref{fig:precision} and \ref{fig:recall} report selected-paragraph
+precision and recall. Precision stays high ($0.95$--$0.97$) for direct, verify,
+and joint, while independent filtering's precision drops to $0.75$--$0.77$,
+consistent with its tendency to adopt topically similar distractors. Recall
+follows retention: independent filtering misses one or both gold paragraphs far
+more often than the other methods.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{../results/test_precision_vs_density.png}
+\caption{Evidence precision across distractor density.}
+\label{fig:precision}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{../results/test_recall_vs_density.png}
+\caption{Evidence recall across distractor density.}
+\label{fig:recall}
+\end{figure}
+
+\subsection{Failure analysis}
+
+Across the 4{,}000 method$\times$density observations, the dominant failure mode
+is a reasoning error despite complete evidence: in 71\% of errors the model
+selected the full gold chain yet still answered incorrectly (Table~\ref{tab:fail}).
+This reinforces that the bottleneck is the model's reasoning, not evidence
+selection. Abstention (empty answer) is concentrated in independent filtering,
+whose weak selections often leave the model unable to answer.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{p{4.4cm}cc}
+\hline
+Category & Count & \% errors \\
+\hline
+Correct & 2471 & --- \\
+Reasoning error, full evidence & 1081 & 71\% \\
+Abstention (empty answer) & 170 & 11\% \\
+Missing bridge evidence & 167 & 11\% \\
+Distractor adoption & 106 & 7\% \\
+Unsupported citation & 5 & $<$1\% \\
+\hline
+\end{tabular}
+\caption{Automatic failure taxonomy over 4{,}000 method$\times$density observations.}
+\label{tab:fail}
+\end{table}
+
+\subsection{Qualitative example}
+
+Table~\ref{tab:example} shows a bridge question in which independent filtering
+fails in a characteristic way: it scores two irrelevant paragraphs as needed,
+drops both gold paragraphs, and the model abstains, while direct and joint
+selection answer correctly by retaining the full evidence chain. This is the
+``missing bridge evidence'' failure mode that drives independent filtering's
+lower accuracy and higher abstention rate.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{p{1.5cm}p{1.9cm}p{2.9cm}}
+\hline
+\textbf{Method} & \textbf{Answer} & \textbf{Cited paragraphs} \\
+\hline
+Direct & \emph{Transporter 3} & \emph{Transporter 3}; \emph{Camille Delamarre} \\
+Joint & \emph{Transporter 3} & \emph{Transporter 3}; \emph{Camille Delamarre} \\
+Independent & (empty) & \emph{Spider-Man}; \emph{2017 Oakland Raiders} \\
+\hline
+\end{tabular}
+\caption{A bridge question at density 8 (``What third film in a franchise did
+Camille Delamarre edit?'', gold: \emph{Transporter 3}). Independent filtering
+drops both gold paragraphs and abstains, while direct and joint answer
+correctly.}
+\label{tab:example}
+\end{table}
+
+\subsection{Human review and cost}
+
+Two reviewers jointly inspected 60 cases and reached a consensus verdict on
+whether the cited text supports the answer: 53 supported, 4 partial, 2
+unsupported, and 1 unclear. Both unsupported cases were empty-answer
+abstentions. Citations are therefore largely faithful. The full matrix cost an
+estimated \$3.37 (5{,}800 calls), far below the \$30 budget. Table~\ref{tab:cost}
+reports measured tokens and latency: the two-call methods roughly double direct
+answering's input, and independent filtering produces the most output tokens
+(911) and the highest latency (32.6\,s), because its weak selections force the
+model to reason longer before answering.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lccc}
+\hline
+Method & Input tok. & Output tok. & Latency (s) \\
+\hline
+Direct & 1566 & 208 & 3.5 \\
+Verify & 2433 & 408 & 24.9 \\
+Independent & 1787 & 911 & 32.6 \\
+Joint & 1692 & 414 & 25.2 \\
+Oracle & 96 & 170 & 21.1 \\
+\hline
+\end{tabular}
+\caption{Mean tokens and latency per call at density 8.}
+\label{tab:cost}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{../results/test_accuracy_vs_cost.png}
+\caption{Answer F1 versus mean input tokens at density 8.}
+\label{fig:cost}
+\end{figure}
+
+\subsection{Discussion}
+
+Three findings stand out. First, independent filtering fails because it scores
+each paragraph in isolation and therefore cannot recognise that two paragraphs
+are \emph{jointly} necessary: it over-selects topically similar but irrelevant
+passages (distractor adoption) while dropping the bridge, and the model then
+abstains. Second, joint selection does not beat verification because, with only
+ten paragraphs and a strong instruction-following model, the model already
+attends to the full context well; explicit selection is largely redundant, as
+reflected in the small gap between the oracle ($0.809$) and direct answering
+($0.778$) at the highest density. Third, the weak density effect suggests that
+BM25-selected lexical distractors are not hard enough to stress a strong model,
+so the post-retrieval selection bottleneck is small in this regime. Joint
+selection therefore pays off mainly when retrieval is noisier or the reader
+model is weaker---conditions outside our controlled setting.
+
+\section{Limitations}
+
+Distractors are selected by BM25, so ``similarity'' is lexical rather than
+semantic, and the observed density effect is correspondingly weak; harder,
+semantically grounded distractors would stress selection more. Evidence-label
+overlap is a coverage proxy rather than a faithfulness guarantee, although the
+human review found few unsupported citations. The study uses a single
+instruction-following model and a single dataset, and public-benchmark
+contamination may inflate absolute scores. Finally, the model is a reasoning
+model run with a 1024-token budget, and about 4.7\% of answer calls
+(concentrated in independent filtering) returned empty visible text, likely from
+exhausting the budget in hidden reasoning.
+
+\section{Conclusion}
+
+When complete evidence remains available, joint evidence selection offers no
+reliable advantage over direct answering or answer verification under
+increasing distractor density, while independent filtering significantly hurts
+by dropping bridge evidence. The dominant failure mode is a reasoning error
+despite complete evidence, indicating that for a strong instruction-following
+model the post-retrieval selection bottleneck is small relative to the model's
+own reasoning. Similar distractors selected by BM25 caused only modest
+degradation, suggesting that harder, semantically grounded distractors are
+needed to stress selection.
+
+Practically, our results suggest that for short, curated contexts paired with a
+strong instruction-following model, the post-retrieval selection stage is largely
+redundant: the model already handles ten passages well, and the main lever for
+improvement is the model's own reasoning. Selection becomes valuable only when
+the context is large or noisy enough that distraction dominates, and there a
+\emph{joint} selection that preserves the complete chain is preferable to
+independent filtering, which drops bridge evidence. Future work could replace
+BM25 with embedding-based similarity to build semantically harder distractors,
+evaluate a second model to test the generality of the null selection effect, and
+relax the coverage guarantee by coupling selection to a real retriever over a
+larger corpus.
+
+\section*{Acknowledgments and Author Contributions}
+
+ZHENG Yijie contributed data construction, distractor sampling, and the human
+review; WU Huahui contributed the model pipelines, automated evaluation, and
+statistical analysis. Both authors reviewed and agreed on the final report.
+
+\bibliography{custom}
+
+\end{document}
